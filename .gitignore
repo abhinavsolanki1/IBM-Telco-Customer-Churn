@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environments
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+logs/
+*.log
+
+# Model artifacts
+artifacts/*.pkl
+artifacts/*.joblib
+
+# Data
+data/raw/
+data/interim/
+data/processed/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Model artifacts
+artifacts/
