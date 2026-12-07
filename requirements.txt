@@ -10,3 +10,4 @@ ipykernel
 joblib
 pyyaml
 pytest
+xgboost
