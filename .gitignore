@@ -1,12 +1,14 @@
+
 # Python
 __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Environments
+# Environments and secrets
 .venv/
 venv/
 .env
+.env.*
 
 # IDE
 .vscode/
@@ -19,17 +21,17 @@ logs/
 *.log
 
 # Model artifacts
-artifacts/*.pkl
-artifacts/*.joblib
+artifacts/
 
 # Data
 data/raw/
 data/interim/
 data/processed/
+data/prediction/
+
+# Generated reports
+reports/
 
 # OS
 .DS_Store
 Thumbs.db
-
-# Model artifacts
-artifacts/
