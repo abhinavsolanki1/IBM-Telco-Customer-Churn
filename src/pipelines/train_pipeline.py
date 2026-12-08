@@ -9,6 +9,7 @@ from src.data.validation import DataValidation
 from src.models.train import ModelTraining
 from src.models.evaluate import ModelEvaluation
 
+from src.utils.common import read_yaml
 from src.utils.logger import get_logger
 from src.utils.exceptions import ProjectException
 
@@ -16,6 +17,7 @@ from src.utils.exceptions import ProjectException
 logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG = read_yaml()
 
 
 # ==================================================
@@ -26,11 +28,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class TrainingPipelineConfig:
 
     train_data_path: Path = (
-        PROJECT_ROOT / "data" / "interim" / "train.csv"
+        PROJECT_ROOT / CONFIG["data"]["train_data_path"]
     )
 
     test_data_path: Path = (
-        PROJECT_ROOT / "data" / "interim" / "test.csv"
+        PROJECT_ROOT / CONFIG["data"]["test_data_path"]
     )
 
 
@@ -58,7 +60,7 @@ class TrainingPipeline:
     def run_data_ingestion(self):
 
         try:
-            logger.info("Running data ingestion")
+            logger.info("Running data ingestion stage")
 
             train_path, test_path = (
                 self.ingestion.initiate_data_ingestion()
@@ -68,11 +70,13 @@ class TrainingPipeline:
             test_df = pd.read_csv(test_path)
 
             logger.info(
-                f"Training dataset loaded: {train_df.shape}"
+                "Training dataset loaded: %s",
+                train_df.shape
             )
 
             logger.info(
-                f"Testing dataset loaded: {test_df.shape}"
+                "Testing dataset loaded: %s",
+                test_df.shape
             )
 
             return train_df, test_df
@@ -93,7 +97,7 @@ class TrainingPipeline:
     def run_data_validation(self, train_df, test_df):
 
         try:
-            logger.info("Running data validation")
+            logger.info("Running data validation stage")
 
             validation_report = (
                 self.validation.initiate_data_validation(
@@ -126,13 +130,16 @@ class TrainingPipeline:
         try:
             logger.info("Running candidate model training")
 
-            results = self.trainer.train_models(train_df)
-
-            logger.info(
-                f"Candidate models evaluated: {len(results)}"
+            model_results = self.trainer.train_models(
+                train_df
             )
 
-            return results
+            logger.info(
+                "Candidate model evaluation completed: %s models",
+                len(model_results)
+            )
+
+            return model_results
 
         except Exception as e:
 
@@ -147,20 +154,21 @@ class TrainingPipeline:
     # 2.4 BEST MODEL SELECTION
     # --------------------------------------------------
 
-    def run_model_selection(self, train_df, results):
+    def run_model_selection(self, train_df, model_results):
 
         try:
-            logger.info("Selecting and saving best model")
+            logger.info("Running best model selection stage")
 
             best_model_name, best_model = (
                 self.trainer.select_best_model(
                     train_df,
-                    results
+                    model_results
                 )
             )
 
             logger.info(
-                f"Selected model: {best_model_name}"
+                "Best model selected successfully: %s",
+                best_model_name
             )
 
             return best_model_name, best_model
@@ -209,25 +217,43 @@ class TrainingPipeline:
     def run(self):
 
         try:
-            logger.info("=" * 60)
+            logger.info("=" * 65)
             logger.info("STARTING COMPLETE TRAINING PIPELINE")
-            logger.info("=" * 60)
+            logger.info("=" * 65)
 
             # Stage 1: Data ingestion
-            train_df, test_df = self.run_data_ingestion()
+
+            logger.info("STAGE 1/5: DATA INGESTION")
+
+            train_df, test_df = (
+                self.run_data_ingestion()
+            )
 
             # Stage 2: Data validation
-            validation_report = self.run_data_validation(
-                train_df,
-                test_df
+
+            logger.info("STAGE 2/5: DATA VALIDATION")
+
+            validation_report = (
+                self.run_data_validation(
+                    train_df,
+                    test_df
+                )
             )
 
-            # Stage 3: Train candidate models
-            model_results = self.run_model_training(
-                train_df
+            # Stage 3: Candidate model training
+
+            logger.info("STAGE 3/5: MODEL TRAINING")
+
+            model_results = (
+                self.run_model_training(
+                    train_df
+                )
             )
 
-            # Stage 4: Select and save best model
+            # Stage 4: Best model selection
+
+            logger.info("STAGE 4/5: MODEL SELECTION")
+
             best_model_name, best_model = (
                 self.run_model_selection(
                     train_df,
@@ -235,24 +261,37 @@ class TrainingPipeline:
                 )
             )
 
-            # Stage 5: Evaluate selected model
-            evaluation_results = self.run_model_evaluation()
+            # Stage 5: Final model evaluation
 
-            logger.info("=" * 60)
+            logger.info("STAGE 5/5: MODEL EVALUATION")
+
+            evaluation_results = (
+                self.run_model_evaluation()
+            )
+
+            logger.info("=" * 65)
             logger.info("TRAINING PIPELINE COMPLETED SUCCESSFULLY")
-            logger.info("=" * 60)
+            logger.info("=" * 65)
 
             return {
+
                 "validation_report": validation_report,
+
                 "model_results": model_results,
+
                 "best_model_name": best_model_name,
+
                 "best_model": best_model,
+
                 "evaluation_results": evaluation_results
+
             }
 
         except Exception as e:
 
-            logger.exception("Complete training pipeline failed")
+            logger.exception(
+                "Complete training pipeline failed"
+            )
 
             raise ProjectException(
                 "Unable to execute complete training pipeline",
@@ -260,34 +299,67 @@ class TrainingPipeline:
             ) from e
 
 
+# ==================================================
+# 3. PIPELINE EXECUTION
+# ==================================================
+
 if __name__ == "__main__":
 
     pipeline = TrainingPipeline()
 
     results = pipeline.run()
 
-    print("\n========== TRAINING PIPELINE RESULTS ==========")
+    print("\n" + "=" * 65)
+    print("          IBM TELCO CUSTOMER CHURN")
+    print("             TRAINING RESULTS")
+    print("=" * 65)
+
+    # Best model
 
     print(
         f"\nBest Model: {results['best_model_name']}"
     )
 
-    print("\nCross-validation results:")
+    # Cross-validation results
+
+    print("\nCROSS-VALIDATION RESULTS")
+    print("-" * 65)
 
     for model_name, metrics in results["model_results"].items():
 
         if "mean_f1" in metrics:
 
-            print(
-                f"{model_name}: "
-                f"F1 = {metrics['mean_f1']:.4f}, "
-                f"ROC-AUC = {metrics['mean_roc_auc']:.4f}"
-            )
+            f1_score = metrics["mean_f1"]
+            roc_auc = metrics.get("mean_roc_auc")
 
-    print("\nFinal Test Evaluation:")
+            if roc_auc is not None:
+
+                print(
+                    f"{model_name:<25} "
+                    f"F1: {f1_score:.4f} | "
+                    f"ROC-AUC: {roc_auc:.4f}"
+                )
+
+            else:
+
+                print(
+                    f"{model_name:<25} "
+                    f"F1: {f1_score:.4f}"
+                )
+
+    # Final test evaluation
+
+    print("\nFINAL TEST EVALUATION")
+    print("-" * 65)
 
     for metric, value in results["evaluation_results"].items():
 
         if isinstance(value, (int, float)):
 
-            print(f"{metric}: {value:.4f}")
+            print(
+                f"{metric:<30}: {value:.4f}"
+            )
+
+    print("\n" + "=" * 65)
+    print("             PIPELINE FINISHED")
+    print("=" * 65)

@@ -1,11 +1,13 @@
 
 import pandas as pd
+
 from pathlib import Path
 from dataclasses import dataclass
 from sklearn.model_selection import train_test_split
 
 from src.utils.logger import get_logger
 from src.utils.exceptions import ProjectException
+from src.utils.common import read_yaml
 
 
 # Initialize logger
@@ -15,25 +17,29 @@ logger = get_logger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+# Load project configuration
+CONFIG = read_yaml()
+
+
 # Configuration
 @dataclass
 class DataIngestionConfig:
 
     raw_data_path: Path = (
-        PROJECT_ROOT / "data" / "raw" /
-        "WA_Fn-UseC_-Telco-Customer-Churn.csv"
+        PROJECT_ROOT / CONFIG["data"]["raw_data_path"]
     )
 
     train_data_path: Path = (
-        PROJECT_ROOT / "data" / "interim" / "train.csv"
+        PROJECT_ROOT / CONFIG["data"]["train_data_path"]
     )
 
     test_data_path: Path = (
-        PROJECT_ROOT / "data" / "interim" / "test.csv"
+        PROJECT_ROOT / CONFIG["data"]["test_data_path"]
     )
 
-    test_size: float = 0.2
-    random_state: int = 42
+    test_size: float = CONFIG["data"]["test_size"]
+
+    random_state: int = CONFIG["project"]["random_state"]
 
 
 # Data Ingestion Component
@@ -79,15 +85,27 @@ class DataIngestion:
         try:
             logger.info("Starting train-test split")
 
+            target_column = CONFIG["data"]["target_column"]
+
+            if target_column not in df.columns:
+                raise ValueError(
+                    f"Target column '{target_column}' not found in dataset"
+                )
+
             train_set, test_set = train_test_split(
                 df,
                 test_size=self.config.test_size,
                 random_state=self.config.random_state,
-                stratify=df["Churn"]
+                stratify=df[target_column]
             )
 
             # Create interim directory
             self.config.train_data_path.parent.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            self.config.test_data_path.parent.mkdir(
                 parents=True,
                 exist_ok=True
             )

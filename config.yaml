@@ -1,0 +1,148 @@
+
+# ============================================================
+# IBM TELCO CUSTOMER CHURN - PROJECT CONFIGURATION
+# ============================================================
+
+project:
+  name: IBM Telco Customer Churn
+  version: "0.1.0"
+  random_state: 42
+
+
+# ============================================================
+# DATA CONFIGURATION
+# ============================================================
+
+data:
+  raw_data_path: data/raw/WA_Fn-UseC_-Telco-Customer-Churn.csv
+  train_data_path: data/interim/train.csv
+  test_data_path: data/interim/test.csv
+
+  prediction_input_path: data/prediction/new_customers.csv
+  prediction_output_path: reports/customer_predictions.csv
+
+  target_column: Churn
+  id_column: customerID
+  test_size: 0.2
+
+
+# ============================================================
+# DATA VALIDATION
+# ============================================================
+
+validation:
+  expected_columns:
+    - customerID
+    - gender
+    - SeniorCitizen
+    - Partner
+    - Dependents
+    - tenure
+    - PhoneService
+    - MultipleLines
+    - InternetService
+    - OnlineSecurity
+    - OnlineBackup
+    - DeviceProtection
+    - TechSupport
+    - StreamingTV
+    - StreamingMovies
+    - Contract
+    - PaperlessBilling
+    - PaymentMethod
+    - MonthlyCharges
+    - TotalCharges
+    - Churn
+
+  expected_numeric_columns:
+    - SeniorCitizen
+    - tenure
+    - MonthlyCharges
+    - TotalCharges
+
+  allowed_target_values:
+    - "Yes"
+    - "No"
+
+  missing_value_threshold: 0.5
+
+
+# ============================================================
+# PREPROCESSING
+# ============================================================
+
+preprocessing:
+  numerical_imputation: median
+  numerical_scaling: StandardScaler
+
+  categorical_imputation: most_frequent
+  categorical_encoding: OneHotEncoder
+
+  handle_unknown: ignore
+
+  preprocessor_path: artifacts/preprocessor.pkl
+
+
+# ============================================================
+# MODEL TRAINING
+# ============================================================
+
+training:
+  cv_folds: 5
+  scoring_metric: f1
+  n_jobs: -1
+
+  models:
+    - LogisticRegression
+    - DecisionTree
+    - RandomForest
+    - ExtraTrees
+    - AdaBoost
+    - GradientBoosting
+    - XGBoost
+    - SVM
+    - KNN
+
+  best_model_path: artifacts/best_model.pkl
+
+
+# ============================================================
+# MODEL EVALUATION
+# ============================================================
+
+evaluation:
+  metrics:
+    - accuracy
+    - precision
+    - recall
+    - f1
+    - roc_auc
+    - average_precision
+
+  report_path: reports
+  report_filename: evaluation_report.json
+
+  confusion_matrix_filename: confusion_matrix.png
+  roc_curve_filename: roc_curve.png
+  precision_recall_curve_filename: precision_recall_curve.png
+
+
+# ============================================================
+# PREDICTION
+# ============================================================
+
+prediction:
+  classification_threshold: 0.5
+
+  positive_class: "Yes"
+  negative_class: "No"
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+logging:
+  directory: logs
+  filename: project.log
+  level: INFO

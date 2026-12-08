@@ -1,11 +1,14 @@
 
-import pandas as pd
 import joblib
+import numpy as np
+import pandas as pd
 
 from pathlib import Path
 from dataclasses import dataclass
 
 from src.features.preprocessing import DataPreprocessing
+from src.features.build_features import FeatureEngineering
+from src.utils.common import read_yaml
 from src.utils.logger import get_logger
 from src.utils.exceptions import ProjectException
 
@@ -13,6 +16,7 @@ from src.utils.exceptions import ProjectException
 logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG = read_yaml()
 
 
 # ==================================================
@@ -23,7 +27,36 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class ModelPredictionConfig:
 
     model_path: Path = (
-        PROJECT_ROOT / "artifacts" / "best_model.pkl"
+        PROJECT_ROOT / CONFIG["training"]["best_model_path"]
+    )
+
+    classification_threshold: float = (
+        CONFIG["prediction"]["classification_threshold"]
+    )
+
+    positive_class: str = (
+        CONFIG["prediction"]["positive_class"]
+    )
+
+    negative_class: str = (
+        CONFIG["prediction"]["negative_class"]
+    )
+
+    id_column: str = (
+        CONFIG["data"]["id_column"]
+    )
+
+    target_column: str = (
+        CONFIG["data"]["target_column"]
+    )
+
+    expected_raw_columns: tuple = tuple(
+        column
+        for column in CONFIG["validation"]["expected_columns"]
+        if column not in (
+            CONFIG["data"]["id_column"],
+            CONFIG["data"]["target_column"]
+        )
     )
 
 
@@ -36,6 +69,9 @@ class ModelPrediction:
     def __init__(self, config: ModelPredictionConfig = None):
 
         self.config = config or ModelPredictionConfig()
+
+        self.preprocessing = DataPreprocessing()
+        self.feature_engineering = FeatureEngineering()
 
         logger.info("ModelPrediction initialized")
 
@@ -53,12 +89,31 @@ class ModelPrediction:
                     f"Model not found: {self.config.model_path}"
                 )
 
-            model = joblib.load(
-                self.config.model_path
-            )
+            model = joblib.load(self.config.model_path)
+
+            if not hasattr(model, "named_steps"):
+                raise TypeError(
+                    "Loaded model must be a Scikit-learn Pipeline"
+                )
+
+            if "preprocessor" not in model.named_steps:
+                raise ValueError(
+                    "Model pipeline does not contain a preprocessor"
+                )
+
+            if "classifier" not in model.named_steps:
+                raise ValueError(
+                    "Model pipeline does not contain a classifier"
+                )
+
+            if not hasattr(model, "predict_proba"):
+                raise ValueError(
+                    "Model must support probability predictions"
+                )
 
             logger.info(
-                f"Model loaded successfully: {self.config.model_path}"
+                "Model loaded successfully: %s",
+                self.config.model_path
             )
 
             return model
@@ -82,6 +137,7 @@ class ModelPrediction:
             logger.info("Validating prediction input")
 
             # Step 1: Accept DataFrame or dictionary
+
             if isinstance(input_data, dict):
 
                 input_df = pd.DataFrame([input_data])
@@ -101,33 +157,50 @@ class ModelPrediction:
                     "Prediction input cannot be empty"
                 )
 
-            # Step 2: Preserve customer ID if supplied
-            customer_ids = None
-
-            if "customerID" in input_df.columns:
-
-                customer_ids = input_df["customerID"].copy()
-
-                input_df = input_df.drop(
-                    columns=["customerID"]
+            if input_df.columns.duplicated().any():
+                raise ValueError(
+                    "Prediction input contains duplicate columns"
                 )
 
-            # Step 3: Identify expected model features
-            expected_columns = list(
-                model.named_steps["preprocessor"].feature_names_in_
+            # Step 2: Preserve customer ID if supplied
+
+            customer_ids = None
+
+            if self.config.id_column in input_df.columns:
+
+                customer_ids = input_df[
+                    self.config.id_column
+                ].reset_index(drop=True)
+
+                input_df = input_df.drop(
+                    columns=[self.config.id_column]
+                )
+
+            # Step 3: Reject target column
+
+            if self.config.target_column in input_df.columns:
+
+                raise ValueError(
+                    f"Prediction input must not contain target column: "
+                    f"{self.config.target_column}"
+                )
+
+            # Step 4: Validate original raw input columns
+
+            expected_raw_columns = list(
+                self.config.expected_raw_columns
             )
 
-            # Step 4: Check missing and unexpected columns
             missing_columns = [
                 column
-                for column in expected_columns
+                for column in expected_raw_columns
                 if column not in input_df.columns
             ]
 
             unexpected_columns = [
                 column
                 for column in input_df.columns
-                if column not in expected_columns
+                if column not in expected_raw_columns
             ]
 
             if missing_columns:
@@ -140,16 +213,61 @@ class ModelPrediction:
                     f"Unexpected columns: {unexpected_columns}"
                 )
 
-            # Step 5: Arrange columns in training order
-            input_df = input_df[expected_columns]
+            # Step 5: Arrange raw columns in training order
 
-            # Step 6: Clean input data
-            preprocessing = DataPreprocessing()
+            input_df = input_df[expected_raw_columns]
 
-            input_df = preprocessing.clean_data(input_df)
+            # Step 6: Clean raw input data
+
+            input_df = self.preprocessing.clean_data(
+                input_df
+            )
+
+            # Step 7: Apply the same feature engineering
+            # used during model training
+
+            input_df = (
+                self.feature_engineering
+                .initiate_feature_engineering(input_df)
+            )
+
+            # Step 8: Identify expected engineered features
+
+            expected_model_features = list(
+                model.named_steps[
+                    "preprocessor"
+                ].feature_names_in_
+            )
+
+            missing_features = [
+                column
+                for column in expected_model_features
+                if column not in input_df.columns
+            ]
+
+            unexpected_features = [
+                column
+                for column in input_df.columns
+                if column not in expected_model_features
+            ]
+
+            if missing_features or unexpected_features:
+
+                raise ValueError(
+                    "Engineered feature mismatch. "
+                    f"Missing: {missing_features}; "
+                    f"Unexpected: {unexpected_features}"
+                )
+
+            # Step 9: Arrange features in training order
+
+            input_df = input_df[
+                expected_model_features
+            ]
 
             logger.info(
-                f"Prediction input validated: {input_df.shape}"
+                "Prediction input validated successfully: %s",
+                input_df.shape
             )
 
             return input_df, customer_ids
@@ -173,51 +291,110 @@ class ModelPrediction:
             logger.info("Starting customer churn prediction")
 
             # Step 1: Load model if not supplied
+
             if model is None:
                 model = self.load_model()
 
             # Step 2: Validate and prepare input
+
             X_input, customer_ids = self.validate_input(
                 input_data,
                 model
             )
 
-            # Step 3: Predict class labels
-            predictions = model.predict(X_input)
+            # Step 3: Get the classifier
 
-            # Step 4: Predict churn probabilities
-            probabilities = model.predict_proba(X_input)[:, 1]
+            classifier = model.named_steps["classifier"]
 
-            # Step 5: Convert predictions into readable labels
-            prediction_labels = [
-                "Yes" if prediction == 1 else "No"
-                for prediction in predictions
+            if not hasattr(classifier, "classes_"):
+                raise ValueError(
+                    "Trained classifier does not expose classes_"
+                )
+
+            # Step 4: Identify positive and negative encoded classes
+            # Training mapping: No -> 0, Yes -> 1
+
+            positive_value = (
+                1 if self.config.positive_class == "Yes" else 0
+            )
+
+            negative_value = (
+                1 - positive_value
+            )
+
+            classes = list(classifier.classes_)
+
+            if positive_value not in classes:
+                raise ValueError(
+                    "Positive class not found in trained classifier"
+                )
+
+            if negative_value not in classes:
+                raise ValueError(
+                    "Negative class not found in trained classifier"
+                )
+
+            # Step 5: Get positive-class probability
+
+            probabilities = model.predict_proba(X_input)
+
+            positive_index = classes.index(positive_value)
+
+            positive_probabilities = probabilities[
+                :, positive_index
             ]
 
-            # Step 6: Build prediction results
+            # Step 6: Apply configured classification threshold
+
+            threshold = self.config.classification_threshold
+
+            if not 0 <= threshold <= 1:
+                raise ValueError(
+                    "Classification threshold must be between 0 and 1"
+                )
+
+            predicted_values = np.where(
+                positive_probabilities >= threshold,
+                positive_value,
+                negative_value
+            )
+
+            # Step 7: Convert encoded predictions into readable labels
+
+            prediction_labels = [
+                self.config.positive_class
+                if prediction == positive_value
+                else self.config.negative_class
+                for prediction in predicted_values
+            ]
+
+            # Step 8: Build prediction results
+
             results = pd.DataFrame({
 
                 "predicted_churn": prediction_labels,
 
-                "churn_probability": probabilities,
+                "churn_probability": positive_probabilities,
 
                 "churn_probability_percent": (
-                    probabilities * 100
+                    positive_probabilities * 100
                 ).round(2)
+
             })
 
-            # Step 7: Preserve customer IDs if supplied
+            # Step 9: Preserve customer IDs if supplied
+
             if customer_ids is not None:
 
                 results.insert(
                     0,
-                    "customerID",
-                    customer_ids.reset_index(drop=True)
+                    self.config.id_column,
+                    customer_ids
                 )
 
             logger.info(
-                f"Predictions generated successfully: "
-                f"{len(results)} customers"
+                "Predictions generated successfully for %s customers",
+                len(results)
             )
 
             return results
@@ -243,9 +420,11 @@ class ModelPrediction:
             )
 
             # Step 1: Load trained model
+
             model = self.load_model()
 
             # Step 2: Generate predictions
+
             results = self.predict(
                 input_data=input_data,
                 model=model

@@ -1,7 +1,7 @@
 
 import json
-import pandas as pd
 import joblib
+import pandas as pd
 import matplotlib.pyplot as plt
 
 from pathlib import Path
@@ -21,38 +21,75 @@ from sklearn.metrics import (
 )
 
 from src.features.preprocessing import DataPreprocessing
+from src.features.build_features import FeatureEngineering
+
 from src.utils.logger import get_logger
 from src.utils.exceptions import ProjectException
+from src.utils.common import read_yaml
 
 
 logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+CONFIG = read_yaml()
 
-# ==================================================
+
+# ============================================================
 # 1. MODEL EVALUATION CONFIGURATION
-# ==================================================
+# ============================================================
 
 @dataclass
 class ModelEvaluationConfig:
 
     model_path: Path = (
-        PROJECT_ROOT / "artifacts" / "best_model.pkl"
+        PROJECT_ROOT / CONFIG["training"]["best_model_path"]
     )
 
     test_data_path: Path = (
-        PROJECT_ROOT / "data" / "interim" / "test.csv"
+        PROJECT_ROOT / CONFIG["data"]["test_data_path"]
     )
 
     report_path: Path = (
-        PROJECT_ROOT / "reports"
+        PROJECT_ROOT / CONFIG["evaluation"]["report_path"]
+    )
+
+    report_filename: str = (
+        CONFIG["evaluation"]["report_filename"]
+    )
+
+    confusion_matrix_filename: str = (
+        CONFIG["evaluation"]["confusion_matrix_filename"]
+    )
+
+    roc_curve_filename: str = (
+        CONFIG["evaluation"]["roc_curve_filename"]
+    )
+
+    precision_recall_curve_filename: str = (
+        CONFIG["evaluation"]["precision_recall_curve_filename"]
+    )
+
+    classification_threshold: float = (
+        CONFIG["prediction"]["classification_threshold"]
+    )
+
+    positive_class: str = (
+        CONFIG["prediction"]["positive_class"]
+    )
+
+    negative_class: str = (
+        CONFIG["prediction"]["negative_class"]
+    )
+
+    metrics: tuple = tuple(
+        CONFIG["evaluation"]["metrics"]
     )
 
 
-# ==================================================
+# ============================================================
 # 2. MODEL EVALUATION COMPONENT
-# ==================================================
+# ============================================================
 
 class ModelEvaluation:
 
@@ -60,11 +97,21 @@ class ModelEvaluation:
 
         self.config = config or ModelEvaluationConfig()
 
+        self.preprocessing = DataPreprocessing()
+
+        self.feature_engineering = FeatureEngineering()
+
+        self.y_test = None
+        self.y_pred = None
+        self.y_prob = None
+
+        self.model_name = None
+
         logger.info("ModelEvaluation initialized")
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.1 LOAD TRAINED MODEL
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def load_model(self):
 
@@ -80,8 +127,32 @@ class ModelEvaluation:
                 self.config.model_path
             )
 
+            if not hasattr(model, "named_steps"):
+                raise TypeError(
+                    "Saved model must be a sklearn Pipeline"
+                )
+
+            if "preprocessor" not in model.named_steps:
+                raise ValueError(
+                    "Model pipeline is missing its preprocessor"
+                )
+
+            if "classifier" not in model.named_steps:
+                raise ValueError(
+                    "Model pipeline is missing its classifier"
+                )
+
+            classifier = model.named_steps["classifier"]
+
+            if not hasattr(classifier, "predict_proba"):
+                raise ValueError(
+                    "Selected classifier does not support predict_proba"
+                )
+
+            self.model_name = classifier.__class__.__name__
+
             logger.info(
-                f"Model loaded successfully: {self.config.model_path}"
+                f"Model loaded successfully: {self.model_name}"
             )
 
             return model
@@ -95,9 +166,9 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.2 LOAD AND PREPARE TEST DATA
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def load_test_data(self):
 
@@ -114,34 +185,55 @@ class ModelEvaluation:
                 self.config.test_data_path
             )
 
+            if test_df.empty:
+                raise ValueError(
+                    "Test dataset is empty"
+                )
+
             logger.info(
-                f"Test dataset loaded successfully: {test_df.shape}"
+                f"Test dataset loaded: {test_df.shape}"
             )
 
-            # Initialize preprocessing utility
-            preprocessing = DataPreprocessing()
+            # Step 1: Clean raw test data.
+            test_df = self.preprocessing.clean_data(
+                test_df
+            )
 
-            # Clean test data
-            test_df = preprocessing.clean_data(test_df)
+            # Step 2: Apply the same feature engineering
+            # used during model training.
+            test_df = (
+                self.feature_engineering.initiate_feature_engineering(
+                    test_df
+                )
+            )
 
-            # Separate features and target
+            # Step 3: Separate features and target.
             X_test, y_test = (
-                preprocessing.separate_features_target(test_df)
+                self.preprocessing.separate_features_target(
+                    test_df
+                )
             )
 
-            # Encode target
-            y_test = y_test.map({
-                "No": 0,
-                "Yes": 1
-            })
+            # Step 4: Encode target labels.
+            target_mapping = {
+                self.config.negative_class: 0,
+                self.config.positive_class: 1
+            }
+
+            y_test = y_test.map(target_mapping)
 
             if y_test.isnull().any():
                 raise ValueError(
                     "Test target contains unexpected values"
                 )
 
+            if y_test.nunique() != 2:
+                raise ValueError(
+                    "Test dataset must contain both target classes"
+                )
+
             logger.info(
-                f"Test features shape: {X_test.shape}"
+                f"Test feature shape: {X_test.shape}"
             )
 
             logger.info(
@@ -159,23 +251,46 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.3 EVALUATE MODEL ON UNSEEN TEST DATA
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def evaluate_model(self, model, X_test, y_test):
 
         try:
             logger.info("Starting model evaluation")
 
-            # Step 1: Generate predicted classes
-            y_pred = model.predict(X_test)
+            threshold = self.config.classification_threshold
 
-            # Step 2: Generate probability estimates
-            y_prob = model.predict_proba(X_test)[:, 1]
+            if not 0 < threshold < 1:
+                raise ValueError(
+                    "Classification threshold must be between 0 and 1"
+                )
 
-            # Step 3: Calculate classification metrics
-            metrics = {
+            # Step 1: Generate probability estimates.
+            probabilities = model.predict_proba(X_test)
+
+            # Step 2: Identify the positive class probability.
+            classifier = model.named_steps["classifier"]
+
+            classes = list(classifier.classes_)
+
+            if 1 not in classes:
+                raise ValueError(
+                    "Positive class label 1 is not available in model"
+                )
+
+            positive_class_index = classes.index(1)
+
+            y_prob = probabilities[:, positive_class_index]
+
+            # Step 3: Apply configured classification threshold.
+            y_pred = (
+                y_prob >= threshold
+            ).astype(int)
+
+            # Step 4: Calculate evaluation metrics.
+            available_metrics = {
 
                 "accuracy": float(
                     accuracy_score(y_test, y_pred)
@@ -214,7 +329,25 @@ class ModelEvaluation:
                 )
             }
 
-            # Step 4: Generate confusion matrix
+            # Step 5: Keep configured metrics in the report.
+            unsupported_metrics = [
+                metric
+                for metric in self.config.metrics
+                if metric not in available_metrics
+            ]
+
+            if unsupported_metrics:
+                raise ValueError(
+                    f"Unsupported evaluation metrics: "
+                    f"{unsupported_metrics}"
+                )
+
+            metrics = {
+                metric: available_metrics[metric]
+                for metric in self.config.metrics
+            }
+
+            # Step 6: Generate confusion matrix.
             cm = confusion_matrix(
                 y_test,
                 y_pred,
@@ -223,40 +356,45 @@ class ModelEvaluation:
 
             metrics["confusion_matrix"] = cm.tolist()
 
-            # Step 5: Generate detailed classification report
+            # Step 7: Generate classification report.
             report = classification_report(
                 y_test,
                 y_pred,
                 labels=[0, 1],
-                target_names=["No Churn", "Churn"],
+                target_names=[
+                    self.config.negative_class,
+                    self.config.positive_class
+                ],
                 output_dict=True,
                 zero_division=0
             )
 
             metrics["classification_report"] = report
 
-            # Step 6: Store predictions and probabilities
+            # Step 8: Save evaluation metadata.
+            metrics["model_name"] = self.model_name
+            metrics["classification_threshold"] = threshold
+
+            # Step 9: Store values for visualization.
             self.y_test = y_test
             self.y_pred = y_pred
             self.y_prob = y_prob
 
-            # Step 7: Log results
             logger.info("Model evaluation completed")
 
-            for metric_name, metric_value in metrics.items():
+            for metric_name, metric_value in available_metrics.items():
 
-                if metric_name in [
-                    "confusion_matrix",
-                    "classification_report"
-                ]:
-                    continue
-
-                logger.info(
-                    f"{metric_name}: {metric_value:.4f}"
-                )
+                if metric_name in self.config.metrics:
+                    logger.info(
+                        f"{metric_name}: {metric_value:.4f}"
+                    )
 
             logger.info(
-                f"Confusion Matrix:\n{cm}"
+                f"Classification threshold: {threshold}"
+            )
+
+            logger.info(
+                f"Confusion matrix:\n{cm}"
             )
 
             return metrics
@@ -270,33 +408,31 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.4 PLOT CONFUSION MATRIX
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def plot_confusion_matrix(self, metrics):
 
         try:
             logger.info("Generating confusion matrix plot")
 
-            # Extract confusion matrix
             cm = metrics["confusion_matrix"]
 
-            # Create figure and axis
             fig, ax = plt.subplots(figsize=(7, 5))
 
-            # Display matrix
             image = ax.imshow(
                 cm,
                 interpolation="nearest",
                 cmap="Blues"
             )
 
-            # Add color bar
             fig.colorbar(image, ax=ax)
 
-            # Configure axis labels
-            classes = ["No Churn", "Churn"]
+            classes = [
+                self.config.negative_class,
+                self.config.positive_class
+            ]
 
             ax.set(
                 xticks=[0, 1],
@@ -308,7 +444,6 @@ class ModelEvaluation:
                 title="Confusion Matrix"
             )
 
-            # Write values inside cells
             threshold = max(max(row) for row in cm) / 2
 
             for i in range(2):
@@ -331,14 +466,14 @@ class ModelEvaluation:
 
             fig.tight_layout()
 
-            # Save figure
             self.config.report_path.mkdir(
                 parents=True,
                 exist_ok=True
             )
 
             plot_path = (
-                self.config.report_path / "confusion_matrix.png"
+                self.config.report_path
+                / self.config.confusion_matrix_filename
             )
 
             fig.savefig(
@@ -366,34 +501,33 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.5 PLOT ROC CURVE
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def plot_roc_curve(self, metrics):
 
         try:
             logger.info("Generating ROC curve")
 
-            # Calculate ROC coordinates
-            fpr, tpr, thresholds = roc_curve(
+            fpr, tpr, _ = roc_curve(
                 self.y_test,
                 self.y_prob
             )
 
-            # Extract AUC
             auc_score = metrics["roc_auc"]
 
-            # Create plot
             fig, ax = plt.subplots(figsize=(7, 5))
 
             ax.plot(
                 fpr,
                 tpr,
-                label=f"Logistic Regression (AUC = {auc_score:.3f})"
+                label=(
+                    f"{self.model_name} "
+                    f"(AUC = {auc_score:.3f})"
+                )
             )
 
-            # Random classifier reference line
             ax.plot(
                 [0, 1],
                 [0, 1],
@@ -412,14 +546,14 @@ class ModelEvaluation:
 
             fig.tight_layout()
 
-            # Save plot
             self.config.report_path.mkdir(
                 parents=True,
                 exist_ok=True
             )
 
             plot_path = (
-                self.config.report_path / "roc_curve.png"
+                self.config.report_path
+                / self.config.roc_curve_filename
             )
 
             fig.savefig(
@@ -445,9 +579,9 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.6 PLOT PRECISION-RECALL CURVE
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def plot_precision_recall_curve(self, metrics):
 
@@ -456,30 +590,26 @@ class ModelEvaluation:
                 "Generating precision-recall curve"
             )
 
-            # Calculate precision and recall values
-            precision, recall, thresholds = (
-                precision_recall_curve(
-                    self.y_test,
-                    self.y_prob
-                )
+            precision, recall, _ = precision_recall_curve(
+                self.y_test,
+                self.y_prob
             )
 
-            # Extract average precision
             avg_precision = metrics["average_precision"]
 
-            # Calculate positive class baseline
             baseline = self.y_test.mean()
 
-            # Create plot
             fig, ax = plt.subplots(figsize=(7, 5))
 
             ax.plot(
                 recall,
                 precision,
-                label=f"Model (AP = {avg_precision:.3f})"
+                label=(
+                    f"{self.model_name} "
+                    f"(AP = {avg_precision:.3f})"
+                )
             )
 
-            # Baseline reference
             ax.axhline(
                 y=baseline,
                 linestyle="--",
@@ -497,14 +627,14 @@ class ModelEvaluation:
 
             fig.tight_layout()
 
-            # Save plot
             self.config.report_path.mkdir(
                 parents=True,
                 exist_ok=True
             )
 
             plot_path = (
-                self.config.report_path / "precision_recall_curve.png"
+                self.config.report_path
+                / self.config.precision_recall_curve_filename
             )
 
             fig.savefig(
@@ -532,23 +662,23 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.7 SAVE EVALUATION REPORT
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def save_evaluation_report(self, metrics):
 
         try:
             logger.info("Saving evaluation report")
 
-            # Create reports directory
             self.config.report_path.mkdir(
                 parents=True,
                 exist_ok=True
             )
 
             report_file = (
-                self.config.report_path / "evaluation_report.json"
+                self.config.report_path
+                / self.config.report_filename
             )
 
             with open(
@@ -580,9 +710,9 @@ class ModelEvaluation:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.8 COMPLETE MODEL EVALUATION PIPELINE
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def initiate_model_evaluation(self):
 
@@ -591,20 +721,20 @@ class ModelEvaluation:
                 "Initiating complete model evaluation pipeline"
             )
 
-            # Step 1: Load trained model
+            # Step 1: Load trained model.
             model = self.load_model()
 
-            # Step 2: Load unseen test data
+            # Step 2: Load unseen test data.
             X_test, y_test = self.load_test_data()
 
-            # Step 3: Evaluate model
+            # Step 3: Evaluate model.
             metrics = self.evaluate_model(
                 model,
                 X_test,
                 y_test
             )
 
-            # Step 4: Generate visualizations
+            # Step 4: Generate visualizations.
             confusion_matrix_path = (
                 self.plot_confusion_matrix(metrics)
             )
@@ -617,7 +747,7 @@ class ModelEvaluation:
                 self.plot_precision_recall_curve(metrics)
             )
 
-            # Step 5: Save evaluation report
+            # Step 5: Save evaluation report.
             report_path = self.save_evaluation_report(
                 metrics
             )

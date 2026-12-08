@@ -1,18 +1,20 @@
 
-import pandas as pd
 import joblib
+import pandas as pd
 
 from pathlib import Path
 from dataclasses import dataclass
 
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
+
 from sklearn.ensemble import (
     RandomForestClassifier,
     ExtraTreesClassifier,
     AdaBoostClassifier,
     GradientBoostingClassifier
 )
+
 from sklearn.svm import SVC
 from sklearn.neighbors import KNeighborsClassifier
 
@@ -22,36 +24,47 @@ from sklearn.model_selection import StratifiedKFold, cross_validate
 from xgboost import XGBClassifier
 
 from src.features.preprocessing import DataPreprocessing
+from src.features.build_features import FeatureEngineering
+
 from src.utils.logger import get_logger
 from src.utils.exceptions import ProjectException
+from src.utils.common import read_yaml
 
 
 logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+CONFIG = read_yaml()
 
-# --------------------------------------------------
+
+# ============================================================
 # 1. MODEL TRAINING CONFIGURATION
-# --------------------------------------------------
+# ============================================================
 
 @dataclass
 class ModelTrainingConfig:
 
     model_path: Path = (
-        PROJECT_ROOT / "artifacts" / "best_model.pkl"
+        PROJECT_ROOT / CONFIG["training"]["best_model_path"]
     )
 
-    random_state: int = 42
+    random_state: int = CONFIG["project"]["random_state"]
 
-    cv_folds: int = 5
+    cv_folds: int = CONFIG["training"]["cv_folds"]
 
-    scoring_metric: str = "f1"
+    scoring_metric: str = CONFIG["training"]["scoring_metric"]
+
+    models: tuple = tuple(CONFIG["training"]["models"])
+
+    positive_class: str = CONFIG["prediction"]["positive_class"]
+
+    negative_class: str = CONFIG["prediction"]["negative_class"]
 
 
-# --------------------------------------------------
+# ============================================================
 # 2. MODEL TRAINING COMPONENT
-# --------------------------------------------------
+# ============================================================
 
 class ModelTraining:
 
@@ -59,72 +72,132 @@ class ModelTraining:
 
         self.config = config or ModelTrainingConfig()
 
+        self.preprocessing = DataPreprocessing()
+
+        self.feature_engineering = FeatureEngineering()
+
         logger.info("ModelTraining initialized")
 
-    # --------------------------------------------------
+    # --------------------------------------------------------
     # 2.1 INITIALIZE MODEL REGISTRY
-    # --------------------------------------------------
+    # --------------------------------------------------------
 
     def get_models(self):
 
         try:
             logger.info("Initializing model registry")
 
-            models = {
+            random_state = self.config.random_state
 
-                "Logistic Regression": LogisticRegression(
-                    max_iter=1000,
-                    random_state=self.config.random_state
+            # Internal model registry.
+            # YAML determines which models are selected.
+            model_registry = {
+
+                "LogisticRegression": (
+                    "Logistic Regression",
+                    LogisticRegression(
+                        max_iter=1000,
+                        random_state=random_state
+                    )
                 ),
 
-                "Decision Tree": DecisionTreeClassifier(
-                    random_state=self.config.random_state
+                "DecisionTree": (
+                    "Decision Tree",
+                    DecisionTreeClassifier(
+                        random_state=random_state
+                    )
                 ),
 
-                "Random Forest": RandomForestClassifier(
-                    n_estimators=200,
-                    random_state=self.config.random_state,
-                    n_jobs=-1
+                "RandomForest": (
+                    "Random Forest",
+                    RandomForestClassifier(
+                        n_estimators=200,
+                        random_state=random_state,
+                        n_jobs=-1
+                    )
                 ),
 
-                "Extra Trees": ExtraTreesClassifier(
-                    n_estimators=200,
-                    random_state=self.config.random_state,
-                    n_jobs=-1
+                "ExtraTrees": (
+                    "Extra Trees",
+                    ExtraTreesClassifier(
+                        n_estimators=200,
+                        random_state=random_state,
+                        n_jobs=-1
+                    )
                 ),
 
-                "AdaBoost": AdaBoostClassifier(
-                    n_estimators=100,
-                    learning_rate=0.5,
-                    random_state=self.config.random_state
+                "AdaBoost": (
+                    "AdaBoost",
+                    AdaBoostClassifier(
+                        n_estimators=100,
+                        learning_rate=0.5,
+                        random_state=random_state
+                    )
                 ),
 
-                "Gradient Boosting": GradientBoostingClassifier(
-                    n_estimators=100,
-                    learning_rate=0.1,
-                    random_state=self.config.random_state
+                "GradientBoosting": (
+                    "Gradient Boosting",
+                    GradientBoostingClassifier(
+                        n_estimators=100,
+                        learning_rate=0.1,
+                        random_state=random_state
+                    )
                 ),
 
-                "XGBoost": XGBClassifier(
-                    n_estimators=200,
-                    learning_rate=0.05,
-                    max_depth=4,
-                    subsample=0.8,
-                    colsample_bytree=0.8,
-                    objective="binary:logistic",
-                    eval_metric="logloss",
-                    random_state=self.config.random_state,
-                    n_jobs=-1
+                "XGBoost": (
+                    "XGBoost",
+                    XGBClassifier(
+                        n_estimators=200,
+                        learning_rate=0.05,
+                        max_depth=4,
+                        subsample=0.8,
+                        colsample_bytree=0.8,
+                        objective="binary:logistic",
+                        eval_metric="logloss",
+                        random_state=random_state,
+                        n_jobs=-1
+                    )
                 ),
 
-                "SVM": SVC(
-                    random_state=self.config.random_state
+                "SVM": (
+                    "SVM",
+                    SVC(
+                        probability=True,
+                        random_state=random_state
+                    )
                 ),
 
-                "KNN": KNeighborsClassifier(
-                    n_neighbors=5,
-                    n_jobs=-1
+                "KNN": (
+                    "KNN",
+                    KNeighborsClassifier(
+                        n_neighbors=5,
+                        n_jobs=-1
+                    )
                 )
+            }
+
+            # Validate configured model names.
+            unknown_models = [
+                model
+                for model in self.config.models
+                if model not in model_registry
+            ]
+
+            if unknown_models:
+                raise ValueError(
+                    f"Unknown models in config.yaml: {unknown_models}"
+                )
+
+            if not self.config.models:
+                raise ValueError(
+                    "No models configured in config.yaml"
+                )
+
+            # Return only configured models.
+            models = {
+                model_registry[model_key][0]:
+                model_registry[model_key][1]
+                for model_key in self.config.models
             }
 
             logger.info(
@@ -142,9 +215,90 @@ class ModelTraining:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
-    # 2.2 TRAIN AND EVALUATE CANDIDATE MODELS
-    # --------------------------------------------------
+    # --------------------------------------------------------
+    # 2.2 PREPARE TRAINING DATA
+    # --------------------------------------------------------
+
+    def prepare_training_data(self, train_df: pd.DataFrame):
+
+        try:
+            logger.info("Preparing training data")
+
+            if not isinstance(train_df, pd.DataFrame):
+                raise TypeError(
+                    "Training input must be a pandas DataFrame"
+                )
+
+            if train_df.empty:
+                raise ValueError(
+                    "Training dataset is empty"
+                )
+
+            # Step 1: Clean raw data.
+            cleaned_df = self.preprocessing.clean_data(
+                train_df
+            )
+
+            # Step 2: Apply deterministic feature engineering.
+            engineered_df = (
+                self.feature_engineering.initiate_feature_engineering(
+                    cleaned_df
+                )
+            )
+
+            # Step 3: Separate features and target.
+            X_train, y_train = (
+                self.preprocessing.separate_features_target(
+                    engineered_df
+                )
+            )
+
+            # Step 4: Encode target labels.
+            target_mapping = {
+                self.config.negative_class: 0,
+                self.config.positive_class: 1
+            }
+
+            y_train = y_train.map(target_mapping)
+
+            if y_train.isnull().any():
+                raise ValueError(
+                    "Target contains unexpected class labels"
+                )
+
+            # Step 5: Verify both classes exist.
+            if y_train.nunique() != 2:
+                raise ValueError(
+                    "Training data must contain both target classes"
+                )
+
+            logger.info(
+                f"Training features shape: {X_train.shape}"
+            )
+
+            logger.info(
+                f"Training target shape: {y_train.shape}"
+            )
+
+            logger.info(
+                f"Training class distribution: "
+                f"{y_train.value_counts().to_dict()}"
+            )
+
+            return X_train, y_train
+
+        except Exception as e:
+
+            logger.exception("Training data preparation failed")
+
+            raise ProjectException(
+                "Unable to prepare training data",
+                original_error=e
+            ) from e
+
+    # --------------------------------------------------------
+    # 2.3 TRAIN AND EVALUATE CANDIDATE MODELS
+    # --------------------------------------------------------
 
     def train_models(self, train_df: pd.DataFrame):
 
@@ -153,50 +307,49 @@ class ModelTraining:
 
             results = {}
 
-            # Step 1: Initialize preprocessing
-            preprocessing = DataPreprocessing()
-
-            # Step 2: Clean training data
-            train_df = preprocessing.clean_data(train_df)
-
-            # Step 3: Separate features and target
-            X_train, y_train = (
-                preprocessing.separate_features_target(train_df)
+            # Step 1: Prepare training data.
+            X_train, y_train = self.prepare_training_data(
+                train_df
             )
 
-            # Step 4: Encode target
-            y_train = y_train.map({
-                "No": 0,
-                "Yes": 1
-            })
-
-            if y_train.isnull().any():
-                raise ValueError(
-                    "Target contains unexpected values"
-                )
-
-            # Step 5: Identify feature types
+            # Step 2: Identify numerical and categorical features.
             numerical_columns, categorical_columns = (
-                preprocessing.get_feature_columns(X_train)
+                self.preprocessing.get_feature_columns(X_train)
             )
 
-            # Step 6: Create unfitted preprocessor
-            preprocessor = preprocessing.create_preprocessor(
+            # Step 3: Create an unfitted preprocessor.
+            preprocessor = self.preprocessing.create_preprocessor(
                 numerical_columns,
                 categorical_columns
             )
 
-            # Step 7: Retrieve candidate models
+            # Step 4: Initialize candidate models.
             models = self.get_models()
 
-            # Step 8: Configure stratified cross-validation
+            # Step 5: Validate CV configuration.
+            if self.config.cv_folds < 2:
+                raise ValueError(
+                    "Cross-validation requires at least two folds"
+                )
+
+            minimum_class_count = int(
+                y_train.value_counts().min()
+            )
+
+            if self.config.cv_folds > minimum_class_count:
+                raise ValueError(
+                    f"CV folds ({self.config.cv_folds}) cannot exceed "
+                    f"the smallest class count ({minimum_class_count})"
+                )
+
+            # Step 6: Configure stratified cross-validation.
             cv = StratifiedKFold(
                 n_splits=self.config.cv_folds,
                 shuffle=True,
                 random_state=self.config.random_state
             )
 
-            # Step 9: Define evaluation metrics
+            # Step 7: Define evaluation metrics.
             scoring = {
                 "accuracy": "accuracy",
                 "precision": "precision",
@@ -207,11 +360,11 @@ class ModelTraining:
 
             if self.config.scoring_metric not in scoring:
                 raise ValueError(
-                    f"Unsupported selection metric: "
+                    "Unsupported model selection metric: "
                     f"{self.config.scoring_metric}"
                 )
 
-            # Step 10: Train and evaluate each model
+            # Step 8: Train and evaluate every candidate.
             for model_name, model in models.items():
 
                 try:
@@ -219,10 +372,14 @@ class ModelTraining:
                         f"Training model: {model_name}"
                     )
 
-                    pipeline = Pipeline([
-                        ("preprocessor", preprocessor),
-                        ("classifier", model)
-                    ])
+                    # Preprocessing is inside the pipeline.
+                    # cross_validate fits it independently in every fold.
+                    pipeline = Pipeline(
+                        steps=[
+                            ("preprocessor", preprocessor),
+                            ("classifier", model)
+                        ]
+                    )
 
                     scores = cross_validate(
                         estimator=pipeline,
@@ -240,11 +397,15 @@ class ModelTraining:
                     for metric in scoring:
 
                         results[model_name][f"mean_{metric}"] = (
-                            float(scores[f"test_{metric}"].mean())
+                            float(
+                                scores[f"test_{metric}"].mean()
+                            )
                         )
 
                         results[model_name][f"std_{metric}"] = (
-                            float(scores[f"test_{metric}"].std())
+                            float(
+                                scores[f"test_{metric}"].std()
+                            )
                         )
 
                     logger.info(
@@ -264,18 +425,24 @@ class ModelTraining:
                         "error": str(e)
                     }
 
-            # Step 11: Check whether any model succeeded
-            if not any(
-                "mean_f1" in result
-                for result in results.values()
-            ):
+            # Step 9: Ensure at least one model succeeded.
+            successful_models = [
+                model_name
+                for model_name, metrics in results.items()
+                if f"mean_{self.config.scoring_metric}" in metrics
+            ]
 
+            if not successful_models:
                 raise RuntimeError(
                     "All candidate models failed"
                 )
 
             logger.info(
-                "Model training and evaluation completed successfully"
+                f"Successful candidate models: {successful_models}"
+            )
+
+            logger.info(
+                "Model training and cross-validation completed"
             )
 
             return results
@@ -291,17 +458,23 @@ class ModelTraining:
                 original_error=e
             ) from e
 
-    # --------------------------------------------------
-    # 2.3 SELECT AND SAVE THE BEST MODEL
-    # --------------------------------------------------
+    # --------------------------------------------------------
+    # 2.4 SELECT AND SAVE THE BEST MODEL
+    # --------------------------------------------------------
 
-    def select_best_model(self, train_df: pd.DataFrame, results: dict):
+    def select_best_model(
+        self,
+        train_df: pd.DataFrame,
+        results: dict
+    ):
 
         try:
             logger.info("Starting best model selection")
 
-            # Step 1: Find successful models
-            selection_key = f"mean_{self.config.scoring_metric}"
+            # Step 1: Identify successful models.
+            selection_key = (
+                f"mean_{self.config.scoring_metric}"
+            )
 
             successful_models = {
                 model_name: metrics
@@ -314,68 +487,63 @@ class ModelTraining:
                     "No successful models available for selection"
                 )
 
-            # Step 2: Select the model with the highest configured metric
+            # Step 2: Select highest scoring candidate.
             best_model_name = max(
                 successful_models,
-                key=lambda model: successful_models[model][selection_key]
+                key=lambda model: (
+                    successful_models[model][selection_key]
+                )
             )
 
-            best_score = successful_models[best_model_name][selection_key]
+            best_score = (
+                successful_models[best_model_name][selection_key]
+            )
 
             logger.info(
                 f"Best model selected: {best_model_name} | "
                 f"{self.config.scoring_metric}: {best_score:.4f}"
             )
 
-            # Step 3: Prepare training data
-            preprocessing = DataPreprocessing()
-
-            train_df = preprocessing.clean_data(train_df)
-
-            X_train, y_train = (
-                preprocessing.separate_features_target(train_df)
+            # Step 3: Prepare the complete training dataset again.
+            X_train, y_train = self.prepare_training_data(
+                train_df
             )
 
-            y_train = y_train.map({
-                "No": 0,
-                "Yes": 1
-            })
-
-            if y_train.isnull().any():
-                raise ValueError(
-                    "Unexpected target values found"
-                )
-
-            # Step 4: Identify feature types
+            # Step 4: Identify feature columns.
             numerical_columns, categorical_columns = (
-                preprocessing.get_feature_columns(X_train)
+                self.preprocessing.get_feature_columns(X_train)
             )
 
-            # Step 5: Create a fresh preprocessor
-            preprocessor = preprocessing.create_preprocessor(
+            # Step 5: Create a fresh preprocessor.
+            preprocessor = self.preprocessing.create_preprocessor(
                 numerical_columns,
                 categorical_columns
             )
 
-            # Step 6: Retrieve selected classifier
+            # Step 6: Retrieve a fresh selected classifier.
             models = self.get_models()
 
             best_classifier = models[best_model_name]
 
-            # Step 7: Create complete pipeline
-            best_pipeline = Pipeline([
-                ("preprocessor", preprocessor),
-                ("classifier", best_classifier)
-            ])
-
-            # Step 8: Fit on complete training dataset
-            logger.info(
-                "Fitting selected model on full training data"
+            # Step 7: Build complete model pipeline.
+            best_pipeline = Pipeline(
+                steps=[
+                    ("preprocessor", preprocessor),
+                    ("classifier", best_classifier)
+                ]
             )
 
-            best_pipeline.fit(X_train, y_train)
+            # Step 8: Fit selected pipeline on all training data.
+            logger.info(
+                "Fitting selected model on complete training data"
+            )
 
-            # Step 9: Save fitted pipeline
+            best_pipeline.fit(
+                X_train,
+                y_train
+            )
+
+            # Step 9: Save complete pipeline.
             self.config.model_path.parent.mkdir(
                 parents=True,
                 exist_ok=True
@@ -389,6 +557,11 @@ class ModelTraining:
             logger.info(
                 f"Best model saved successfully: "
                 f"{self.config.model_path}"
+            )
+
+            logger.info(
+                "Saved pipeline includes feature preprocessing "
+                "and the trained classifier"
             )
 
             return best_model_name, best_pipeline
